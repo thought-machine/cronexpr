@@ -161,12 +161,20 @@ func roundTimeToNextSec(tm time.Time) time.Time {
 // The zero value of time.Time is returned if no matching time instant exists
 // or if a `fromTime` is itself a zero value.
 func (expr *Expression) Next(fromTime time.Time) time.Time {
+	return expr.next(fromTime, MissedExecutionNone)
+}
+
+// next implements Next. If missed is MissedExecutionRunAtNextExistingTime, executions falling inside a local
+// time window skipped by a forward clock shift run at the first local time after the window.
+func (expr *Expression) next(fromTime time.Time, missed MissedExecutionPolicy) time.Time {
 	// Special case
 	if fromTime.IsZero() {
 		return fromTime
 	}
 	loc := fromTime.Location()
 	t := roundTimeToNextSec(fromTime)
+	// lowerBound is the earliest time the result may be. Unlike t, it is never moved by the search.
+	lowerBound := t
 
 WRAP:
 
@@ -179,7 +187,7 @@ WRAP:
 	// stamp falls in between matching time stamps, thus we move
 	// to closest future matching immediately upon encountering a mismatching
 	// time stamp.
-	
+
 	v := t.Year()
 	if i := sort.SearchInts(expr.yearList, v); i == len(expr.yearList) {
 		return time.Time{}
@@ -252,11 +260,24 @@ WRAP:
 	return t
 
 SLOW_CLOCK:
-	// daylight saving effect is here, where odd things happen:
-	// An hour may have 60 minutes, 30 minutes or 90 minutes;
-	// partial hours may "repeat"!
+	// Days on which the clocks shift: some local times do not exist and others occur twice, so t is moved
+	// through real elapsed time rather than built with time.Date. Shifts may be an hour or 30 minutes.
+	//   - Forward (e.g. 01:59:59 -> 03:00:00): matches in the skipped window are omitted, unless missed is
+	//     MissedExecutionRunAtNextExistingTime, which runs them when the clocks shift.
+	//   - Backward (e.g. 01:59:59 -> 01:00:00): matches in the repeated window are found on both passes;
+	//     NextWithPolicy can discard one of them.
+	if missed == MissedExecutionRunAtNextExistingTime {
+		if next, found, shifts := expr.nextOnForwardShiftDay(t, lowerBound); shifts {
+			if found {
+				return next
+			}
+			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			goto WRAP
+		}
+	}
 	for !sortContains(expr.hourList, t.Hour()) {
 		hourBefore := t.Hour()
+		dayBefore := t.Day()
 		t = t.Add(time.Hour)
 		if hourBefore == t.Hour() {
 			t = t.Add(time.Hour)
@@ -264,6 +285,11 @@ SLOW_CLOCK:
 		t = t.Truncate(time.Minute)
 		if t.Minute() != 0 {
 			t = t.Add(-1 * time.Minute * time.Duration(t.Minute()))
+		}
+
+		// The new day may start after a skipped midnight, so it needs checking for a forward shift.
+		if missed == MissedExecutionRunAtNextExistingTime && t.Day() != dayBefore {
+			goto WRAP
 		}
 
 		if t.Hour() == 0 {

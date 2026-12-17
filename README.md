@@ -116,6 +116,55 @@ The time zone of time values returned by `Next` and `NextN` is always the
 time zone of the time value passed as argument, unless a zero time value is
 returned.
 
+Clock shift policies
+--------------------
+In time zones where clocks shift, some local times do not exist and others occur twice:
+
+- When clocks shift forward (e.g. from 01:59:59 to 03:00:00), the local times in between are skipped.
+  By default, an execution falling inside that window (e.g. 02:30) does not run that day.
+- When clocks shift backwards (e.g. from 01:59:59 to 01:00:00), the local times in between occur
+  twice. By default, an execution falling inside that window (e.g. 01:30) runs twice that day.
+
+`NextWithPolicy` and `NextNWithPolicy` work like `Next` and `NextN`, but take a `ClockShiftPolicy`
+which controls both cases:
+
+    policy := cronexpr.ClockShiftPolicy{
+        MissedExecution:    cronexpr.MissedExecutionRunAtNextExistingTime,
+        DuplicateExecution: cronexpr.DuplicateExecutionRunFirst,
+    }
+    expr := cronexpr.MustParse("30 2 * * *")
+    nextTime := expr.NextWithPolicy(time.Now(), policy)
+    nextTimes := expr.NextNWithPolicy(time.Now(), 5, policy)
+
+The available options are:
+
+    Field               Value                       Behaviour
+    MissedExecution     "" (MissedExecutionNone)    The execution does not run that day (default)
+                        RUN_AT_NEXT_EXISTING_TIME   The execution runs at the first local time after
+                                                    the skipped window, e.g. 03:00
+    DuplicateExecution  "" (DuplicateExecutionNone) The execution runs on both occurrences (default)
+                        RUN_FIRST                   The execution runs only on the first occurrence
+                        RUN_LAST                    The execution runs only on the second occurrence
+
+For example, in `America/New_York` the clocks shift forward on 8 March 2026 and backwards on
+1 November 2026:
+
+    Expression    Date          Default                        With the policy above
+    30 2 * * *    8 March       no execution                   03:00 EDT
+    30 1 * * *    1 November    01:30 EDT and 01:30 EST        01:30 EDT
+
+A few things to note:
+
+- The policy only applies to expressions which run at most once per hour, such as daily or hourly
+  expressions. Expressions which run more than once per hour (e.g. every 15 minutes) are not
+  affected, and behave exactly as with `Next`.
+- With the zero value of `ClockShiftPolicy`, `NextWithPolicy` behaves exactly like `Next`. Unknown
+  values are treated as no policy.
+- An hourly expression keeps one execution per local hour: when clocks shift forward, the execution
+  for the skipped hour runs together with the next one, and when clocks shift backwards, only one of
+  the two repeated hours runs.
+- Time zones which never shift, such as UTC, are not affected.
+
 API
 ---
 <http://godoc.org/github.com/thought-machine/cronexpr>
